@@ -19,8 +19,9 @@ What is still generated here, around that face:
   * vertex normals, jaw-rig weights, a thinned wireframe, and the landmark
     index rings (eyes, brows, lips) the renderer animates;
   * the face looks (`FACE_NAMES`): `boy` and `girl` are morphs of the same
-    measured face (jaw, chin, brow, eyes, lips, nose, skull and neck), and the
-    girl look also carries long hair strands for the renderer to draw.
+    measured face (jaw, chin, brow, eyes, lips, nose, skull and neck), each
+    with hair strands for the renderer to draw — short hair for the boy, long
+    hair for the girl.
 
 Coordinate system after normalisation (head-local, right-handed):
     +x → viewer's right      +y → up      +z → out of the face
@@ -299,7 +300,7 @@ def _add_neck(verts: np.ndarray, faces: np.ndarray, width: float = 1.0):
     return np.vstack([verts, nv]), np.vstack([faces, np.array(nf)]), fade
 
 
-def _build_hair(centre: np.ndarray, radii: np.ndarray) -> np.ndarray:
+def _build_long_hair(centre: np.ndarray, radii: np.ndarray) -> np.ndarray:
     """Strands of long hair for the girl look, in normalised head space.
 
     Each strand starts on the hairline (azimuth `phi0`, measured from the
@@ -355,6 +356,142 @@ def _build_hair(centre: np.ndarray, radii: np.ndarray) -> np.ndarray:
                             y0 + (y_end - y0) * f,
                             (z0 / he) * rr - 0.10 * f))
             strands.append(pts)
+    return np.asarray(strands, dtype=np.float32)
+
+
+_HAIR_PTS = 16                   # samples per strand; every strand uses the same count
+
+
+def _ray_radius(verts: np.ndarray, faces: np.ndarray, centre: np.ndarray,
+                dirs: np.ndarray) -> np.ndarray:
+    """Distance from `centre` to the head surface along each unit direction.
+
+    The cranium sweep only reaches the ellipsoid near the back; around the
+    face border it hugs the forehead far closer. Short hair has to sit on the
+    forehead, so it is measured against the actual triangles instead of the
+    ellipsoid — on the ellipsoid it floats off the hairline like a visor.
+    """
+    p0 = verts[faces[:, 0]]
+    a = p0 - centre
+    e1 = verts[faces[:, 1]] - p0
+    e2 = verts[faces[:, 2]] - p0
+    # A ray leaving the skull centre can only exit through a facet facing the
+    # same way, which halves the triangles each ray has to test.
+    fn = np.cross(e1, e2)
+    out = np.full(len(dirs), np.nan)
+    for i, d in enumerate(dirs):
+        near = (fn @ d) > 0.0
+        p = np.cross(d, e2[near])
+        det = (e1[near] * p).sum(1)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        tv = centre - a[near]
+        u = (tv * p).sum(1) * inv
+        q = np.cross(tv, e1[near])
+        v = (d * q).sum(1) * inv
+        t = (e2[near] * q).sum(1) * inv
+        hit = ok & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0)
+        if hit.any():
+            out[i] = t[hit].max()
+    return out
+
+
+def _smooth_radius(r: np.ndarray) -> np.ndarray:
+    """Moving average along a strand: the mesh is coarse, and raw cast radii
+    make the hair zigzag from facet to facet like a stitched seam."""
+    k = 3
+    pad = np.pad(r, (k, k), mode="edge")
+    return np.convolve(pad, np.ones(2 * k + 1) / (2 * k + 1), mode="valid")
+
+
+def _build_short_hair(verts: np.ndarray, faces: np.ndarray, n_head: int,
+                      centre: np.ndarray, radii: np.ndarray) -> np.ndarray:
+    """Short hair for the boy look, in normalised head space.
+
+    The pieces a close crop is recognised by: a hairline across the forehead,
+    short tufts combed up from it, fringe tips breaking that edge, sideburns
+    and a few brushed arcs that stand a little above the skull for volume.
+    Everything is measured against the head mesh (`verts[:n_head]`) and pushed
+    out radially, so it follows the skull under any pose instead of a shape
+    fitted to one camera angle.
+    """
+    skin = verts[:n_head].astype(np.float64)
+    skin_faces = faces[(faces < n_head).all(axis=1)]
+    radii = np.asarray(radii, dtype=np.float64)
+
+    def strand(angles, lift, flip: float = 1.0) -> np.ndarray:
+        """One strand from (polar, azimuth) degrees — polar from the crown,
+        azimuth from the face — lifted off the skin by `lift`."""
+        angles = np.asarray(angles, dtype=np.float64)
+        lift = np.broadcast_to(np.asarray(lift, dtype=np.float64), (len(angles),))
+        if len(angles) != _HAIR_PTS:
+            src = np.linspace(0.0, 1.0, len(angles))
+            dst = np.linspace(0.0, 1.0, _HAIR_PTS)
+            angles = np.stack([np.interp(dst, src, angles[:, k])
+                               for k in range(2)], axis=1)
+            lift = np.interp(dst, src, lift)
+        th, ph = np.radians(angles[:, 0]), np.radians(angles[:, 1])
+        dirs = np.stack([flip * np.sin(th) * np.sin(ph),
+                         np.cos(th),
+                         np.sin(th) * np.cos(ph)], axis=1)
+        fallback = 1.0 / np.sqrt(((dirs / radii) ** 2).sum(1))
+        r = _ray_radius(skin, skin_faces, centre, dirs)
+        r = np.where(np.isnan(r), fallback, r)
+        r = _smooth_radius(r) + lift
+        return centre + dirs * r[:, None]
+
+    # Forehead hairline: (azimuth, polar) in degrees, from the centre out to
+    # the temple, where it turns down in front of the ear.
+    edge = [(0.0, 57.0), (15.0, 58.0), (30.0, 60.0), (45.0, 63.0),
+            (60.0, 67.0), (75.0, 72.0), (90.0, 78.0)]
+    edge_phi, edge_th = zip(*edge)
+
+    def hairline(phi: float) -> float:
+        return float(np.interp(abs(phi), edge_phi, edge_th))
+
+    strands = [strand([(hairline(p), p) for p in np.linspace(-90.0, 90.0, 25)],
+                      0.024)]
+    for s in (1.0, -1.0):
+        # Short tufts combed up and back from the hairline.
+        tufts = (4.0, 14.0, 24.0, 34.0, 44.0, 54.0, 63.0, 72.0, 79.0)
+        for i, phi0 in enumerate(tufts):
+            th0 = hairline(phi0)
+            length = 15.0 + 3.0 * (i % 2)
+            n = 7
+            ang = [(th0 - length * (j / (n - 1)) ** 0.9,
+                    phi0 + (6.0 + 2.0 * (i % 3)) * (j / (n - 1)))
+                   for j in range(n)]
+            top = 0.036 if phi0 < 55.0 else 0.026
+            strands.append(strand(ang, [top - 0.014 * j / (n - 1) for j in range(n)],
+                                  flip=s))
+
+        # Fringe tips hanging just below the hairline, so the edge reads as
+        # hair rather than as a band around the skull.
+        for k, phi0 in enumerate((9.0, 26.0, 43.0, 60.0)):
+            th0 = hairline(phi0)
+            n = 6
+            ang = [(th0 - 3.5 + (10.0 + 2.0 * (k % 2)) * (j / (n - 1)),
+                    phi0 - 2.0 + 4.0 * (j / (n - 1))) for j in range(n)]
+            strands.append(strand(ang, [0.040 - 0.014 * j / (n - 1) for j in range(n)],
+                                  flip=s))
+
+        # Short sideburn in front of the ear.
+        strands.append(strand([(80.0, 82.0), (82.0, 85.0), (85.0, 87.0), (88.0, 88.0)],
+                              0.008, flip=s))
+
+    # Brushed arcs across the top, temple to temple, each a little further
+    # back and lower: the hair's own contour floating just above the skull.
+    for b_deg, lift in ((13.0, 0.052), (25.0, 0.048), (37.0, 0.044), (49.0, 0.038)):
+        b = math.radians(b_deg)
+        n = 17
+        ang = []
+        for j in range(n):
+            a = math.radians(-76.0 + 152.0 * j / (n - 1))
+            dx, dy, dz = math.sin(a), math.cos(a) * math.cos(b), math.cos(a) * math.sin(b)
+            ang.append((math.degrees(math.acos(max(-1.0, min(1.0, dy)))),
+                        math.degrees(math.atan2(dx, dz))))
+        strands.append(strand(ang, [lift - 0.012 * abs(2.0 * j / (n - 1) - 1.0)
+                                    for j in range(n)]))
     return np.asarray(strands, dtype=np.float32)
 
 
@@ -423,17 +560,20 @@ def build_head(face: str = "boy") -> dict:
     centre = np.array([0.0, (crown + chin) * 0.5, 0.0])
     verts = (verts - centre) * scale
 
-    # The girl look carries long hair: strands around the skull, in the same
-    # normalised space as the head so the renderer can project them together.
+    # Both looks carry hair: strands around the skull, in the same normalised
+    # space as the head so the renderer can project them together. The girl
+    # gets long hair, the boy short hair.
+    skull_c = (np.array(_SKULL_C) - centre) * scale
+    skull_r = np.array(_LOOK_SKULL[face]) * scale
+    # The swept skull closes below the ellipsoid's own pole, so size the
+    # hair's crown to the crown the mesh actually has — otherwise the
+    # hair sits above the head and reads as a pointed hood.
+    skull_r[1] = 1.0 - skull_c[1]
     hair = None
     if face == "girl":
-        skull_c = (np.array(_SKULL_C) - centre) * scale
-        skull_r = np.array(_LOOK_SKULL[face]) * scale
-        # The swept skull closes below the ellipsoid's own pole, so size the
-        # hair's crown to the crown the mesh actually has — otherwise the
-        # hair sits above the head and reads as a pointed hood.
-        skull_r[1] = 1.0 - skull_c[1]
-        hair = _build_hair(skull_c, skull_r)
+        hair = _build_long_hair(skull_c, skull_r)
+    elif face == "boy":
+        hair = _build_short_hair(verts, faces, n_head, skull_c, skull_r)
 
 
     # Outward reference, per part: the head is star-shaped about its own centre,

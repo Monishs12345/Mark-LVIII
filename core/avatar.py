@@ -13,7 +13,7 @@ Design notes
   new pip dependency. It looks the same on a gaming rig, a 2013 laptop, a VM
   and a remote desktop session.
 * **Three faces, one renderer.** `set_face` switches between the two mesh looks
-  (`core.avatar_mesh` — a boy and a girl head, the girl with long hair strands
+  (`core.avatar_mesh` — a boy and a girl head, with short and long hair strands
   drawn by `_paint_hair`) and the photo portrait (`core.avatar_portrait`), a
   picture turned into a light mask and tinted with the same theme colours.
 * **Lip-sync comes from the audio pipeline, not from the avatar.** `main.py`
@@ -564,7 +564,7 @@ class HoloAvatar:
 
     def _paint_hair(self, p: QPainter, cx: float, cy: float, r: float,
                     primary: QColor, amp: float) -> None:
-        """The girl look's hair, projected with the same camera as the head.
+        """The look's hair strands, projected with the same camera as the head.
 
         Drawn after the wireframe and before the facial features, so it lies
         over the skull the way hair does while the eyes and mouth stay on top.
