@@ -12,6 +12,10 @@ Design notes
   OpenGL context, no shader compile, no GPU driver to disagree with us and no
   new pip dependency. It looks the same on a gaming rig, a 2013 laptop, a VM
   and a remote desktop session.
+* **Three faces, one renderer.** `set_face` switches between the two mesh looks
+  (`core.avatar_mesh` — a boy and a girl head, the girl with long hair strands
+  drawn by `_paint_hair`) and the photo portrait (`core.avatar_portrait`), a
+  picture turned into a light mask and tinted with the same theme colours.
 * **Lip-sync comes from the audio pipeline, not from the avatar.** `main.py`
   already computes a real RMS level off the PCM (`_pcm_level`) for both the mic
   and JARVIS's own output. The avatar just consumes that number, so there is no
@@ -30,7 +34,7 @@ import random
 
 import numpy as np
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF, QRadialGradient
+from PyQt6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 
 from core.avatar_mesh import JAW_MAX, JAW_PIVOT, get_head_mesh
 
@@ -116,6 +120,7 @@ class HoloAvatar:
 
     Lifecycle:
         av = HoloAvatar()
+        av.set_face(...)                                  # any time: boy / girl / human
         av.step(dt, amp, speaking=..., muted=...)          # once per tick
         av.paint(painter, cx, cy, r, primary, accent, bg)  # once per frame
     """
@@ -124,36 +129,18 @@ class HoloAvatar:
     # see-through glass wireframe. Flip here, or per instance.
     shaded = True
 
-    def __init__(self) -> None:
-        mesh = get_head_mesh()
-        self._v0 = mesh["verts"]
-        self._n0 = mesh["normals"]
-        self._jaw = mesh["jaw"]
-        self._brow_w = mesh["brow"]
-        self._lips_w = mesh["lips"]
-        self._lip_c = mesh["lip_centre"]
-        self._fade = mesh["fade"]
-        self._f = mesh["faces"]
-        self._fgroup = mesh["face_group"]
-        self._fa, self._fb, self._fc = (self._f[:, i] for i in range(3))
-        self._e0 = mesh["edges"][:, 0]
-        self._e1 = mesh["edges"][:, 1]
-        self._lm = mesh["landmarks"]
-        # The inner-lip ring runs lower-lip left→right, then upper-lip back.
-        # Splitting it lets the upper arc anchor a strip of teeth, which is what
-        # keeps an open mouth from reading as a hole punched in the face.
-        lips_in = mesh["landmarks"]["lips_in"]
-        self._lip_up = np.concatenate([lips_in[10:], lips_in[:1]])
+    # The faces on offer: two mesh looks and the photo portrait.
+    _MESH_FACES = ("boy", "girl")
+    FACES = _MESH_FACES + ("human",)
 
-        # Crown (+1.0) down to the bottom of the neck, in head-half-heights.
-        # Callers size the head to the room they have with this.
-        self.SPAN = mesh["span"][0] - mesh["span"][1]
-
+    def __init__(self, face: str = "boy") -> None:
+        self._portrait = None
+        self._face: str | None = None
         self._lut_cache: list = []
         self._lut_key = None
-
-        n = self._v0.shape[0]
-        self._v = np.empty((n, 3), dtype=np.float32)
+        mesh_face = face if face in self._MESH_FACES else "boy"
+        self._load_mesh(mesh_face)
+        self._face = mesh_face
 
         self._t = 0.0
         self._sway = 0.0           # integrated sway phase — see step()
@@ -202,6 +189,61 @@ class HoloAvatar:
         self._v_wide = 0.0
         self._wide = 0.0           # smoothed lip spread, -1 round .. +1 spread
         self._v_peak = 0.18        # running estimate of this voice's loud level
+
+    # ── faces ───────────────────────────────────────────────────────────────
+
+    def _load_mesh(self, face: str) -> None:
+        """Point every mesh array at the chosen look. The meshes are cached
+        per look in `core.avatar_mesh`, so switching back is instant."""
+        mesh = get_head_mesh(face)
+        self._v0 = mesh["verts"]
+        self._n0 = mesh["normals"]
+        self._jaw = mesh["jaw"]
+        self._brow_w = mesh["brow"]
+        self._lips_w = mesh["lips"]
+        self._lip_c = mesh["lip_centre"]
+        self._fade = mesh["fade"]
+        self._f = mesh["faces"]
+        self._fgroup = mesh["face_group"]
+        self._fa, self._fb, self._fc = (self._f[:, i] for i in range(3))
+        self._e0 = mesh["edges"][:, 0]
+        self._e1 = mesh["edges"][:, 1]
+        self._lm = mesh["landmarks"]
+        self._hair = mesh.get("hair")
+        # The inner-lip ring runs lower-lip left→right, then upper-lip back.
+        # Splitting it lets the upper arc anchor a strip of teeth, which is what
+        # keeps an open mouth from reading as a hole punched in the face.
+        lips_in = mesh["landmarks"]["lips_in"]
+        self._lip_up = np.concatenate([lips_in[10:], lips_in[:1]])
+
+        # Crown (+1.0) down to the bottom of the neck, in head-half-heights.
+        # Callers size the head to the room they have with this.
+        self.SPAN = mesh["span"][0] - mesh["span"][1]
+
+        n = self._v0.shape[0]
+        self._v = np.empty((n, 3), dtype=np.float32)
+
+    def set_face(self, face: str) -> None:
+        """Choose the face: a mesh look ("boy", "girl") or the photo portrait
+        ("human"). Cheap when unchanged — the HUD calls it every tick."""
+        face = str(face or "").strip().lower()
+        face = face if face in self.FACES else "boy"
+        if face == self._face:
+            return
+        if face == "human":
+            if self._portrait is None:
+                try:
+                    from core.avatar_portrait import HoloPortrait
+                    self._portrait = HoloPortrait()
+                except Exception as e:      # missing picture or image plugin
+                    print(f"[Avatar] portrait face unavailable: {e}")
+            if self._portrait is not None:
+                self._face = "human"
+                self.SPAN = self._portrait.SPAN
+                return
+            face = "boy"
+        self._load_mesh(face)
+        self._face = face
 
     # ── animation ───────────────────────────────────────────────────────────
 
@@ -456,15 +498,18 @@ class HoloAvatar:
             v[:, 1] = py + dy * ca - dz * sa
             v[:, 2] = pz + dy * sa + dz * ca
 
+        m = self._rot()
+        return v @ m.T, self._n0 @ m.T
+
+    def _rot(self):
+        """The head's rotation matrix for the current yaw and pitch."""
         cy, sy = math.cos(self._yaw), math.sin(self._yaw)
         cp, sp = math.cos(self._pitch), math.sin(self._pitch)
-        m = np.array([
+        return np.array([
             [cy, 0.0, sy],
             [sp * sy, cp, -sp * cy],
             [-cp * sy, sp, cp * cy],
         ], dtype=np.float32)
-
-        return v @ m.T, self._n0 @ m.T
 
     # ── rendering ───────────────────────────────────────────────────────────
 
@@ -486,6 +531,10 @@ class HoloAvatar:
         """
         if bg is None:
             bg = QColor(0, 0, 0)
+        if self._face == "human" and self._portrait is not None:
+            self._portrait.paint(p, cx, cy, r, primary, accent, bg,
+                                 phase=self._sway, glow=self._glow, lids=self._lids)
+            return
         amp = self._glow
         verts, norms = self._pose()
 
@@ -509,7 +558,47 @@ class HoloAvatar:
         if self.shaded:
             self._paint_surface(p, xs, ys, norms, verts, primary, bg, amp)
         self._paint_wire(p, xs, ys, norms, verts, primary, bg, amp)
+        if self._hair is not None:
+            self._paint_hair(p, cx, cy, r, primary, amp)
         self._paint_features(p, xs, ys, norms, r, primary, accent, bg, amp)
+
+    def _paint_hair(self, p: QPainter, cx: float, cy: float, r: float,
+                    primary: QColor, amp: float) -> None:
+        """The girl look's hair, projected with the same camera as the head.
+
+        Drawn after the wireframe and before the facial features, so it lies
+        over the skull the way hair does while the eyes and mouth stay on top.
+        """
+        verts = self._hair @ self._rot().T
+        w = _CAM_D - verts[..., 2]
+        np.maximum(w, 0.35, out=w)
+        k = (_CAM_D / w) * r
+        sx = cx + verts[..., 0] * k
+        sy = cy - verts[..., 1] * k
+
+        paths = []
+        for i in range(sx.shape[0]):
+            path = QPainterPath(QPointF(float(sx[i, 0]), float(sy[i, 0])))
+            for x, y in zip(sx[i, 1:], sy[i, 1:]):
+                path.lineTo(float(x), float(y))
+            paths.append(path)
+
+        cap, join = Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        glow = QPen(_c(primary, 20 + 18 * amp), 3.2)
+        glow.setCapStyle(cap)
+        glow.setJoinStyle(join)
+        p.setPen(glow)
+        for path in paths:
+            p.drawPath(path)
+        line = QPen(_c(primary, 108 + 46 * amp), 1.1)
+        line.setCapStyle(cap)
+        line.setJoinStyle(join)
+        p.setPen(line)
+        for path in paths:
+            p.drawPath(path)
+        p.restore()
 
     def _paint_surface(self, p: QPainter, xs, ys, norms, verts,
                        primary: QColor, bg: QColor, amp: float) -> None:
