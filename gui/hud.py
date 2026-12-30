@@ -363,6 +363,8 @@ class HudCanvas(QWidget):
             pass
 
         if self._avatar is not None and self.hud_style == "face":
+            from gui.look import LOOK
+            self._avatar.set_face(LOOK.get("face", "boy"))
             self._avatar.step(dt, amp, speaking=self.speaking,
                               muted=self.muted, state=self.state,
                               v_open=v_open, v_wide=v_wide or 0.0,
@@ -981,6 +983,7 @@ class HudCanvas(QWidget):
             gx, gy, r = self.core_geometry()
             self._paint_deck(p, gx, gy, r)
         elif self._avatar is not None and self.hud_style == "face":
+            self._avatar.set_face(LOOK.get("face", "boy"))
             r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:

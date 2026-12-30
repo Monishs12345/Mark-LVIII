@@ -121,11 +121,12 @@ guess into the Start Menu.
 
 ### 🎨 Appearance
 
-**LOOK** in the dock: the centre (Arc Core / Reactor / Face), colour presets or your
-own, panels HUD or classic, background (grid / hex / stars / plain), motion (full /
-calm / still), glow, panel glass, parallax, scanlines, the start-up build, and which
-panels show. Applied live and saved as `ui_look`. A new install starts with the Arc
-Core; a choice you already made is kept.
+**LOOK** in the dock: the centre (Arc Core / Reactor / Face), the face itself — Boy,
+Girl, or the Human hologram portrait — colour presets or your own, panels HUD or
+classic, background (grid / hex / stars / plain), motion (full / calm / still), glow,
+panel glass, parallax, scanlines, the start-up build, and which panels show. Applied
+live and saved as `ui_look`. A new install starts with the Arc Core; a choice you
+already made is kept.
 
 ### 🧩 Academy plugins run here unchanged
 
@@ -185,7 +186,7 @@ you.
 | 🔎 Apps by Their Real Names | Opening an app matches the programs actually installed, by meaning, in any language |
 | 🛰️ Living HUD | Numbered panels wired to the centre, a dock of round buttons, one pop-up at a time fitted to the window |
 | 🌀 Arc Core | A new centrepiece — bearing scale, turning rings, CPU and memory arcs, radar sweep, a voice line that follows the real audio |
-| 🎨 Appearance Panel | Centre, colour, background, motion, glow, glass, parallax, scanlines and which panels show — applied live |
+| 🎨 Appearance Panel | Centre, face (Boy / Girl / Human portrait), colour, background, motion, glow, glass, parallax, scanlines and which panels show — applied live |
 | 🧩 Academy Plugins, Unchanged | The plugin file that runs in Torvis loads here as it is — plugins come with the [FatihMakes Academy](https://whop.com/fatihmakes/products/fatihmakes-academy/) |
 | 🔒 Face Lock & PIN | A plugin can lock the computer until it has seen you; your own PIN, kept only as a hash, unlocks it another way |
 | 🌦️ Real Weather | Numbers from MET Norway for any place, instead of a search page |

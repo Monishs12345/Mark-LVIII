@@ -568,6 +568,14 @@ class AppearanceOverlay(QFrame):
         self._centre.picked.connect(self.centre_picked.emit)
         row("CENTRE", self._centre)
 
+        # Which face the FACE centrepiece draws: the two mesh heads, or the
+        # hologram portrait picture. Kept on LOOK, so it is saved like the rest.
+        self._face = _Seg((("boy", "BOY"), ("girl", "GIRL"), ("human", "HUMAN")),
+                          LOOK.get("face", "boy"))
+        self._face.picked.connect(lambda v: self._set("face", v))
+        row("FACE", self._face)
+
+
         sw_box = QWidget()
         sw = QHBoxLayout(sw_box)
         sw.setContentsMargins(0, 0, 0, 0)
